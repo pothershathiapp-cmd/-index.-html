@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Time Pass - Live Stream Voice</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
+    <style>
+        .wa-green { background-color: #075e54; }
+        .chat-bg { background-image: url('https://user-images.githubusercontent.com/15075759/28719144-86dc0f70-73b1-11e7-911d-60d70fcded21.png'); background-size: cover; }
+        .me { background: #e7ffdb; align-self: flex-end; border-radius: 10px 0 10px 10px; }
+        .you { background: #ffffff; align-self: flex-start; border-radius: 0 10px 10px 10px; }
+        .hidden { display: none !important; }
+        .live-pulse { animation: pulse 1s infinite; }
+        @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7); } 70% { box-shadow: 0 0 0 10px rgba(239, 68, 68, 0); } 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); } }
+    </style>
+</head>
+<body class="h-screen flex flex-col bg-gray-100 overflow-hidden">
+
+    <div id="login" class="fixed inset-0 bg-[#075e54] z-[500] flex flex-col items-center justify-center p-6 text-white text-center">
+        <h1 class="text-4xl font-black mb-4">Time Pass</h1>
+        <input type="text" id="username" placeholder="আপনার নাম" class="w-full max-w-xs p-4 rounded-xl mb-4 text-black outline-none shadow-lg">
+        <button onclick="loginUser()" class="w-full max-w-xs bg-[#25d366] py-4 rounded-xl font-bold shadow-xl active:scale-95 transition">প্রবেশ করুন</button>
+        <button onclick="adminLogin()" class="mt-20 opacity-30 text-xs">Admin</button>
+    </div>
+
+    <div id="app" class="hidden flex flex-col h-screen">
+        <header class="wa-green text-white p-4 flex justify-between items-center shadow-lg">
+            <h1 class="text-xl font-bold">Time Pass</h1>
+            <span id="myIdentity" class="text-xs bg-[#128c7e] px-2 py-1 rounded"></span>
+        </header>
+        <div id="users" class="flex-1 overflow-y-auto bg-white"></div>
+    </div>
+
+    <div id="chat" class="hidden fixed inset-0 bg-[#e5ddd5] z-[100] flex flex-col">
+        <div class="wa-green text-white p-4 flex items-center shadow-md">
+            <button onclick="closeChat()" class="text-2xl mr-4">←</button>
+            <div class="flex-1">
+                <h2 id="chatUser" class="font-bold">Username</h2>
+                <div id="streamingStatus" class="text-[10px] text-green-300 font-bold uppercase hidden">🔴 Live Streaming...</div>
+            </div>
+        </div>
+        
+        <div id="messages" class="flex-1 overflow-y-auto p-4 flex flex-col space-y-2 chat-bg"></div>
+
+        <div class="p-4 bg-white border-t flex flex-col items-center space-y-4">
+            <div class="flex items-center space-x-6">
+                <button id="liveVoiceBtn" 
+                    onmousedown="startLiveStream()" onmouseup="stopLiveStream()"
+                    ontouchstart="startLiveStream()" ontouchend="stopLiveStream()"
+                    class="bg-red-500 w-20 h-20 rounded-full flex items-center justify-center text-white shadow-xl active:scale-90 transition">
+                    🎤<br><small class="text-[8px]">LIVE</small>
+                </button>
+                
+                <button id="recordBtn" onclick="toggleRecord()" class="bg-blue-500 w-14 h-14 rounded-full flex items-center justify-center text-white shadow-lg">
+                    📻
+                </button>
+            </div>
+            <p class="text-[10px] text-gray-400 font-bold">লাল বাটন টিপে ধরে কথা বলুন (লাইভ শুনতে পাবে)</p>
+        </div>
+
+        <div class="p-3 bg-gray-100 flex items-center space-x-2">
+            <label class="p-2 text-2xl">📷<input type="file" id="imgInput" class="hidden" accept="image/*" onchange="sendImg()"></label>
+            <input type="text" id="msgInput" placeholder="টাইপ করুন..." class="flex-1 p-2 rounded-full outline-none">
+            <button onclick="sendMsg()" class="text-[#075e54] text-3xl">➤</button>
+        </div>
+    </div>
+
+    <audio id="streamPlayer" autoplay playsinline></audio>
+
+    <script>
+        const firebaseConfig = {
+            apiKey: "AIzaSyD4L7F16TBVxYlPBcL-W1PCvibDmW48MRc",
+            authDomain: "sasta-bazaar-5a1f6.firebaseapp.com",
+            databaseURL: "https://sasta-bazaar-5a1f6-default-rtdb.firebaseio.com",
+            projectId: "sasta-bazaar-5a1f6",
+            storageBucket: "sasta-bazaar-5a1f6.firebasestorage.app",
+            messagingSenderId: "109171472455",
+            appId: "1:109171472455:web:16e6e5ac9d6c63e30a5962"
+        };
+        firebase.initializeApp(firebaseConfig);
+        const db = firebase.database();
+
+        let me = ""; let peer = ""; let mediaRecorder; let audioChunks = [];
+
+        function loginUser() {
+            me = document.getElementById('username').value.trim();
+            if(!me) return;
+            document.getElementById('myIdentity').innerText = me;
+            db.ref("users/"+me).update({ online: true, expiry: Date.now() + 43200000 });
+            document.getElementById('login').classList.add('hidden');
+            document.getElementById('app').classList.remove('hidden');
+            loadUsers();
+            listenToStreams(); // অন্যের লাইভ ভয়েস শোনার জন্য লিসেনার
+        }
+
+        function loadUsers() {
+            db.ref("users").on("value", s => {
+                const list = document.getElementById('users'); list.innerHTML = "";
+                s.forEach(u => {
+                    if(u.key === me) return;
+                    let div = document.createElement("div");
+                    div.className = "flex items-center p-4 border-b bg-white active:bg-gray-100";
+                    div.innerHTML = `<div class="w-10 h-10 rounded-full wa-green flex items-center justify-center text-white mr-3">${u.key[0]}</div>
+                                     <div class="flex-1 font-bold">${u.key}</div>`;
+                    div.onclick = () => { peer = u.key; openChat(); };
+                    list.appendChild(div);
+                });
+            });
+        }
+
+        function openChat() {
+            document.getElementById('chatUser').innerText = peer;
+            document.getElementById('chat').classList.remove('hidden');
+            const room = [me, peer].sort().join("_");
+            db.ref("chats/"+room).on("value", s => {
+                const box = document.getElementById('messages'); box.innerHTML = "";
+                s.forEach(m => {
+                    const d = m.val();
+                    let div = document.createElement("div");
+                    div.className = "p-2 max-w-[80%] my-1 shadow-sm " + (d.from === me ? "me" : "you");
+                    if(d.type === 'text') div.innerHTML = d.msg;
+                    else if(d.type === 'img') div.innerHTML = `<img src="${d.msg}" class="rounded">`;
+                    else if(d.type === 'voice') div.innerHTML = `<audio controls class="w-48"><source src="${d.msg}" type="audio/webm"></audio>`;
+                    box.appendChild(div);
+                });
+                box.scrollTop = box.scrollHeight;
+            });
+        }
+
+        // --- 🎤 LIVE VOICE STREAMING (Walkie-Talkie Mode) ---
+        async function startLiveStream() {
+            document.getElementById('liveVoiceBtn').classList.add('live-pulse');
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                mediaRecorder = new MediaRecorder(stream);
+                mediaRecorder.ondataavailable = async (e) => {
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                        db.ref("streams/"+peer).set({ from: me, audio: reader.result, time: Date.now() });
+                    };
+                    reader.readAsDataURL(e.data);
+                };
+                mediaRecorder.start(500); // প্রতি ৫০০ মিলিসেকেন্ড পরপর ভয়েস ডেটা পাঠাবে
+            } catch (err) { alert("Mic Permission Denied!"); }
+        }
+
+        function stopLiveStream() {
+            document.getElementById('liveVoiceBtn').classList.remove('live-pulse');
+            if(mediaRecorder) {
+                mediaRecorder.stop();
+                mediaRecorder.stream.getTracks().forEach(t => t.stop());
+                db.ref("streams/"+peer).remove();
+            }
+        }
+
+        function listenToStreams() {
+            db.ref("streams/"+me).on("value", s => {
+                const data = s.val();
+                if(data) {
+                    document.getElementById('streamingStatus').classList.remove('hidden');
+                    document.getElementById('streamPlayer').src = data.audio;
+                } else {
+                    document.getElementById('streamingStatus').classList.add('hidden');
+                }
+            });
+        }
+
+        // --- 📻 VOICE RECORDING (Send as Message) ---
+        let isRecording = false;
+        async function toggleRecord() {
+            const btn = document.getElementById('recordBtn');
+            if(!isRecording) {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                mediaRecorder = new MediaRecorder(stream);
+                audioChunks = [];
+                mediaRecorder.ondataavailable = e => audioChunks.push(e.data);
+                mediaRecorder.onstop = () => {
+                    const blob = new Blob(audioChunks, { type: 'audio/webm' });
+                    const reader = new FileReader();
+                    reader.onload = e => pushMsg(e.target.result, 'voice');
+                    reader.readAsDataURL(blob);
+                    stream.getTracks().forEach(t => t.stop());
+                };
+                mediaRecorder.start();
+                btn.classList.replace('bg-blue-500', 'bg-red-600');
+                isRecording = true;
+            } else {
+                mediaRecorder.stop();
+                btn.classList.replace('bg-red-600', 'bg-blue-500');
+                isRecording = false;
+            }
+        }
+
+        // --- OTHER FUNCTIONS ---
+        function sendMsg() {
+            const inp = document.getElementById('msgInput');
+            if(!inp.value) return;
+            pushMsg(inp.value, 'text');
+            inp.value = "";
+        }
+
+        function sendImg() {
+            const f = document.getElementById('imgInput').files[0];
+            const r = new FileReader();
+            r.onload = e => pushMsg(e.target.result, 'img');
+            r.readAsDataURL(f);
+        }
+
+        function pushMsg(msg, type) {
+            const room = [me, peer].sort().join("_");
+            db.ref("chats/"+room).push({ from: me, msg: msg, type: type, time: Date.now() });
+        }
+
+        function closeChat() { document.getElementById('chat').classList.add('hidden'); }
+    </script>
+</body>
+</html>
